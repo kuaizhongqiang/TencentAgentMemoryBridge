@@ -19,6 +19,23 @@ const FORWARDED_HEADERS = [
   'accept',
 ] as const
 
+/**
+ * Prefix for the tenancy / management-plane headers the v3 gateway reads:
+ *
+ * - `x-tdai-team-id` / `x-tdai-user-id` / `x-tdai-agent-id` /
+ *   `x-tdai-task-id` / `x-tdai-session-id` — per-request isolation
+ *   (`resolveIsolation` in the gateway prefers body fields, then these);
+ * - `x-tdai-admin-key` — matches the gateway's `TDAI_ADMIN_KEY` and is the
+ *   only way `scope: "team"` (admin console counting/query) is honored;
+ * - `x-tdai-user-key` — `/v3/meta/*` control-plane auth.
+ *
+ * Dropping them is *silent* on the gateway side: identity falls back to the
+ * `default` bucket and admin scope is ignored, so a bridge without this
+ * forwarding looks healthy while every tenanted read/write answers from the
+ * wrong bucket. Forward by prefix so new `x-tdai-*` headers keep working.
+ */
+const FORWARDED_HEADER_PREFIXES = ['x-tdai-'] as const
+
 function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message
   return String(err)
@@ -63,6 +80,14 @@ export function createV3ProxyHandler(
     for (const name of FORWARDED_HEADERS) {
       const value = req.headers[name]
       if (typeof value === 'string') headers[name] = value
+    }
+    // Tenancy / management-plane identity (see FORWARDED_HEADER_PREFIXES).
+    // Node lower-cases incoming header names, so the prefix check is stable.
+    for (const [name, value] of Object.entries(req.headers)) {
+      if (typeof value !== 'string') continue
+      if (FORWARDED_HEADER_PREFIXES.some((prefix) => name.startsWith(prefix))) {
+        headers[name] = value
+      }
     }
 
     let body: string | undefined
