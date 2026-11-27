@@ -130,6 +130,49 @@ describe('v3 transparent proxy', () => {
     expect(JSON.parse(captured.body ?? 'null')).toEqual(requestBody)
   })
 
+  it('forwards tenancy identity and admin headers (x-tdai-*), drops unrelated headers', async () => {
+    let captured: CapturedRequest = {}
+    const upstream = await startServer(async (req, res) => {
+      captured = { method: req.method, url: req.url, headers: req.headers, body: await readBody(req) }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ code: 0 }))
+    })
+    const bridge = await startBridge({ v3Upstream: upstream.base })
+
+    const response = await fetch(`${bridge.base}/v3/atomic/update`, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer upstream-key',
+        'content-type': 'application/json',
+        'x-tdai-service-id': 'svc-1',
+        'x-tdai-team-id': 'team-1',
+        'x-tdai-user-id': 'user-1',
+        'x-tdai-agent-id': 'agent-1',
+        'x-tdai-task-id': 'task-1',
+        'x-tdai-session-id': 'session-1',
+        'x-tdai-admin-key': 'admin-secret',
+        'x-tdai-user-key': 'user-secret',
+        'x-not-forwarded': 'nope',
+        cookie: 'sid=should-not-leak',
+      },
+      body: JSON.stringify({ id: 'm1', content: 'x' }),
+    })
+
+    expect(response.status).toBe(200)
+    // Without these the gateway silently falls back to the `default` bucket and
+    // ignores scope="team" — the exact failure mode reported by the admin plugin.
+    expect(captured.headers?.['x-tdai-team-id']).toBe('team-1')
+    expect(captured.headers?.['x-tdai-user-id']).toBe('user-1')
+    expect(captured.headers?.['x-tdai-agent-id']).toBe('agent-1')
+    expect(captured.headers?.['x-tdai-task-id']).toBe('task-1')
+    expect(captured.headers?.['x-tdai-session-id']).toBe('session-1')
+    expect(captured.headers?.['x-tdai-admin-key']).toBe('admin-secret')
+    expect(captured.headers?.['x-tdai-user-key']).toBe('user-secret')
+    // Still a narrow allow-list: unrelated headers must not leak upstream.
+    expect(captured.headers?.['x-not-forwarded']).toBeUndefined()
+    expect(captured.headers?.cookie).toBeUndefined()
+  })
+
   it('forwards GET /v3/* requests without a body', async () => {
     let captured: CapturedRequest = {}
     const upstream = await startServer(async (req, res) => {
